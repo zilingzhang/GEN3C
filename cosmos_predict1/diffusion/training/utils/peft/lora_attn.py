@@ -16,7 +16,8 @@
 import torch
 from einops import rearrange
 from torch.utils.checkpoint import checkpoint
-from transformer_engine.pytorch.attention import apply_rotary_pos_emb
+import transformer_engine.pytorch.attention as te_attn
+apply_rotary_pos_emb = getattr(te_attn, "apply_rotary_pos_emb", None) or te_attn.rope.apply_rotary_pos_emb
 
 from cosmos_predict1.diffusion.module.attention import Attention
 from cosmos_predict1.diffusion.training.utils.peft.lora_net import LoRALinearLayer, TELoRALinearLayer

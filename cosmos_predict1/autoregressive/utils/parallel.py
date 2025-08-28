@@ -24,7 +24,6 @@ from torch.distributed import broadcast, get_process_group_ranks
 from transformer_engine.pytorch.jit import no_torch_dynamo
 from transformer_engine.pytorch.module.base import TransformerEngineBaseModule
 from transformer_engine.pytorch.module.rmsnorm import RMSNorm as RMSNormTE
-from transformer_engine.pytorch.module.rmsnorm import _RMSNorm
 
 from cosmos_predict1.utils import log
 
@@ -208,28 +207,20 @@ class AllReduceBWDRMSNormTE(RMSNormTE):
 
     @no_torch_dynamo()
     def forward(self, inp: torch.Tensor) -> torch.Tensor:
-        """RMSNorm FWD"""
+        """RMSNorm FWD with all-reduce on weight grads during backward."""
 
-        # Set the activation type for AMP.
+        # Set the activation type for AMP and run standard TE RMSNorm forward.
         TransformerEngineBaseModule.set_activation_dtype(self, inp)
 
-        if torch.is_grad_enabled():
-            fwd_fn = _RMSNorm.apply
-            args = []
-        else:
-            fwd_fn = _RMSNorm.forward
-            args = [None]
-
-        args += (
-            inp,
-            AllReduceBWD.apply(self.weight, self.process_group),
-            self.eps,
-            self.fwd_rmsnorm_sm_margin,
-            self.bwd_rmsnorm_sm_margin,
-            self.inf_rmsnorm_sm_margin,
-            self.zero_centered_gamma,
-            torch.is_grad_enabled(),
-            self.activation_dtype,
-        )
-
-        return fwd_fn(*args)
+        # Wrap weight with custom autograd function to all-reduce its grad in backward.
+        weight = AllReduceBWD.apply(self.weight, self.process_group)
+        # Temporarily swap weight for forward; TE RMSNorm reads self.weight parameter.
+        # Do not assign parameter; instead, call the functional path by cloning module with patched buffer is complex.
+        # Simpler: compute output using a cloned module sharing parameters but with weight replaced via view.
+        orig_weight = self.weight
+        try:
+            self.weight = weight  # type: ignore[assignment]
+            out = super().forward(inp)
+        finally:
+            self.weight = orig_weight  # restore
+        return out

@@ -20,7 +20,9 @@ import torch
 from megatron.core import ModelParallelConfig, parallel_state
 from torch import nn
 from torch.distributed import _functional_collectives as funcol
-from transformer_engine.pytorch.attention import _SplitAlongDim, apply_rotary_pos_emb, check_set_window_size
+from transformer_engine.pytorch.attention.multi_head_attention import SplitAlongDim as _SplitAlongDim
+from transformer_engine.pytorch.attention.rope import apply_rotary_pos_emb
+from transformer_engine.pytorch.attention.dot_product_attention import utils as dpa_utils
 from transformer_engine.pytorch.constants import AttnBiasTypes
 from transformer_engine.pytorch.float8_tensor import Float8Tensor
 from transformer_engine.pytorch.module.linear import Linear as LinearTE
@@ -451,7 +453,7 @@ def enable_qk_normalization_in_te_mha(
             attn_mask_type = self.attn_mask_type
         if window_size is None:
             window_size = self.window_size
-        window_size = check_set_window_size(attn_mask_type, window_size)
+        window_size = dpa_utils.check_set_window_size(attn_mask_type, window_size)
 
         if "padding" in attn_mask_type and attention_mask is not None:
             for mask in attention_mask:

@@ -1,0 +1,71 @@
+# GEN3C on NGC PyTorch (25.08, CUDA 12.8) for RTX 5090/Blackwell
+FROM nvcr.io/nvidia/pytorch:25.08-py3
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=UTC \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    TORCH_CUDA_ARCH_LIST="9.0;8.9;8.0"
+
+SHELL ["/bin/bash", "-lc"]
+
+# Basic tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git wget curl ca-certificates ffmpeg tree build-essential pkg-config \
+    gcc-12 g++-12 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Prefer gcc-12 for building native extensions
+RUN update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 120 --slave /usr/bin/g++ g++ /usr/bin/g++-12
+
+# Workaround: Some third-party CUDA builds still inject sm_70 which CUDA 12.8 no longer supports.
+# Wrap nvcc to strip any compute_70/sm_70 gencode flags during extension builds.
+RUN set -euxo pipefail && \
+        mv /usr/local/cuda/bin/nvcc /usr/local/cuda/bin/nvcc.real && \
+        printf '%s\n' \
+            '#!/usr/bin/env bash' \
+            'args=()' \
+            'for a in "$@"; do' \
+            '  if [[ "$a" == *compute_70* ]] || [[ "$a" == *sm_70* ]]; then' \
+            '    continue' \
+            '  fi' \
+            '  args+=("$a")' \
+            'done' \
+            'exec /usr/local/cuda/bin/nvcc.real "${args[@]}"' \
+            > /usr/local/cuda/bin/nvcc && \
+        chmod +x /usr/local/cuda/bin/nvcc
+
+# Copy deps manifests
+COPY ./requirements.txt /requirements.txt
+
+# Install packages into the base environment (PyTorch is already preinstalled and Blackwell-ready)
+RUN set -euxo pipefail && \
+        python --version && \
+        # Install Python deps but exclude torch/torchvision from the pinned requirements (use base PyTorch)
+    grep -v -E '^(torch(vision)?==|nvidia-ml-py==)' /requirements.txt > /tmp/req-no-torch.txt && \
+        pip install --no-cache-dir -r /tmp/req-no-torch.txt && \
+        # Patch Transformer Engine include linking only if running under Conda
+        if [ -n "${CONDA_PREFIX:-}" ]; then \
+            ln -sf "$CONDA_PREFIX/lib/python3.10/site-packages/nvidia"/*/include/* "$CONDA_PREFIX/include/" || true; \
+            ln -sf "$CONDA_PREFIX/lib/python3.10/site-packages/nvidia"/*/include/* "$CONDA_PREFIX/include/python3.10" || true; \
+            ln -sf "$CONDA_PREFIX/lib/python3.10/site-packages/triton/backends/nvidia/include"/* "$CONDA_PREFIX/include/" || true; \
+        fi && \
+        # Transformer Engine (use NGC wheels to avoid compiling torch extension from source)
+        pip install --no-cache-dir --extra-index-url https://pypi.ngc.nvidia.com \
+            'transformer-engine[pytorch]==2.5' && \
+        git clone https://github.com/NVIDIA/apex /tmp/apex && \
+        CC=gcc CXX=g++ CUDA_HOME=/usr/local/cuda \
+            pip install -v --disable-pip-version-check --no-cache-dir --no-build-isolation \
+                --config-settings '--build-option=--cpp_ext' \
+                --config-settings '--build-option=--cuda_ext' /tmp/apex && \
+        rm -rf /tmp/apex && \
+        # MoGe
+        pip install --no-cache-dir git+https://github.com/microsoft/MoGe.git
+
+WORKDIR /workspace
+ENV CUDA_HOME=/usr/local/cuda \
+    PYTHONUNBUFFERED=1 \
+    HF_HOME=/workspace/.cache/huggingface \
+    HUGGINGFACE_HUB_CACHE=/workspace/.cache/huggingface
+
+CMD ["bash", "-lc", "python -c 'import torch,torchvision; print("Torch:", torch.__version__, "TV:", torchvision.__version__)'; /bin/bash"]
